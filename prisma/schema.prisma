@@ -1,0 +1,233 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  OWNER
+  DISPATCHER
+  TECHNICIAN
+}
+
+enum PermitStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum JobStatus {
+  DRAFT
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum TaskStatus {
+  BLOCKED
+  READY
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  LATE
+}
+
+model Organization {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String
+  timezone    String       @default("America/New_York")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  users       User[]
+  technicians Technician[]
+  customers   Customer[]
+  jobs        Job[]
+  tasks       Task[]
+  parts       Part[]
+  permits     Permit[]
+  assignments Assignment[]
+  auditLogs   AuditLog[]
+
+  @@map("organizations")
+}
+
+// id is the Supabase Auth auth.users.id for this profile.
+model User {
+  id             String       @id @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  email          String
+  fullName       String       @map("full_name")
+  role           UserRole
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  technician     Technician?
+  auditLogs      AuditLog[]
+
+  @@unique([organizationId, email])
+  @@map("users")
+}
+
+model Technician {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  userId         String?      @unique @map("user_id") @db.Uuid
+  name           String
+  phone          String?
+  skills         String[]     @default([])
+  workingHours   Json         @map("working_hours")
+  homeBaseLat    Decimal      @map("home_base_lat") @db.Decimal(9, 6)
+  homeBaseLng    Decimal      @map("home_base_lng") @db.Decimal(9, 6)
+  active         Boolean      @default(true)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  assignments    Assignment[]
+
+  @@index([organizationId])
+  @@map("technicians")
+}
+
+model Customer {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  name           String
+  email          String?
+  phone          String?
+  address        String
+  latitude       Decimal?     @db.Decimal(9, 6)
+  longitude      Decimal?     @db.Decimal(9, 6)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  jobs           Job[]
+
+  @@index([organizationId])
+  @@map("customers")
+}
+
+model Job {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  customerId     String       @map("customer_id") @db.Uuid
+  title          String
+  description    String?
+  status         JobStatus    @default(DRAFT)
+  priority       Int          @default(3)
+  dueAt          DateTime?    @map("due_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  customer       Customer     @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  tasks          Task[]
+
+  @@index([organizationId, status])
+  @@map("jobs")
+}
+
+model Task {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  jobId          String            @map("job_id") @db.Uuid
+  title          String
+  description    String?
+  durationMin    Int               @map("duration_min")
+  status         TaskStatus        @default(BLOCKED)
+  earliestStart  DateTime?         @map("earliest_start")
+  scheduledStart DateTime?         @map("scheduled_start")
+  scheduledEnd   DateTime?         @map("scheduled_end")
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  job            Job               @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  predecessors   TaskDependency[]  @relation("TaskSuccessors")
+  successors     TaskDependency[]  @relation("TaskPredecessors")
+  requirements   TaskRequirement[]
+  assignments    Assignment[]
+
+  @@index([organizationId, status])
+  @@index([jobId])
+  @@map("tasks")
+}
+
+model TaskDependency {
+  taskId          String @map("task_id") @db.Uuid
+  dependsOnTaskId String @map("depends_on_task_id") @db.Uuid
+  task            Task   @relation("TaskSuccessors", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOn       Task   @relation("TaskPredecessors", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, dependsOnTaskId])
+  @@index([dependsOnTaskId])
+  @@map("task_dependencies")
+}
+
+model TaskRequirement {
+  id        String  @id @default(uuid()) @db.Uuid
+  taskId    String  @map("task_id") @db.Uuid
+  skill     String?
+  headcount Int     @default(1)
+  partId    String? @map("part_id") @db.Uuid
+  partQty   Int?    @map("part_qty")
+  permitId  String? @map("permit_id") @db.Uuid
+  task      Task    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  part      Part?   @relation(fields: [partId], references: [id], onDelete: SetNull)
+  permit    Permit? @relation(fields: [permitId], references: [id], onDelete: SetNull)
+
+  @@index([taskId])
+  @@map("task_requirements")
+}
+
+model Part {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  sku            String
+  name           String
+  stockLevel     Int               @default(0) @map("stock_level")
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requirements   TaskRequirement[]
+
+  @@unique([organizationId, sku])
+  @@map("parts")
+}
+
+model Permit {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  name           String
+  status         PermitStatus      @default(PENDING)
+  approvalDate   DateTime?         @map("approval_date")
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requirements   TaskRequirement[]
+
+  @@index([organizationId, status])
+  @@map("permits")
+}
+
+model Assignment {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  taskId         String       @map("task_id") @db.Uuid
+  technicianId   String       @map("technician_id") @db.Uuid
+  startAt        DateTime     @map("start_at")
+  endAt          DateTime     @map("end_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  task           Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  technician     Technician   @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, startAt, endAt])
+  @@index([technicianId, startAt])
+  @@map("assignments")
+}
+
+model AuditLog {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  actorUserId    String?      @map("actor_user_id") @db.Uuid
+  action         String
+  entityType     String       @map("entity_type")
+  entityId       String       @map("entity_id") @db.Uuid
+  changes        Json         @default("{}")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor          User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@map("audit_log")
+}
